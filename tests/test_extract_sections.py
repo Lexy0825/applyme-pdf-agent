@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.extract import _contact_details, _languages, _section_key
+from app.extract import _basics, _contact_details, _languages, _section_key, _split_keywords
 
 
 @pytest.mark.parametrize(
@@ -54,6 +54,60 @@ def test_contacts_section_fills_basics() -> None:
         "basics.location",
         "basics.links",
     }
+
+
+def test_contact_line_splits_headline_from_city() -> None:
+    """Titolo, recapiti e città sulla stessa riga: ognuno al suo campo."""
+    provenance: list[dict] = []
+
+    basics = _basics(
+        [
+            (1, "Giulia Ferrari"),
+            (
+                1,
+                "Product Designer \u00b7 7 anni \u00b7 giulia.ferrari@example.com \u00b7 "
+                "+39 340 123 4567 \u00b7 Milano, Italia",
+            ),
+            (1, "linkedin.com/in/giuliaferrari"),
+        ],
+        provenance,
+        [],
+    )
+
+    assert basics["name"] == "Giulia Ferrari"
+    assert basics["email"] == "giulia.ferrari@example.com"
+    assert basics["phone"] == "+39 340 123 4567"
+    assert basics["headline"] == "Product Designer \u00b7 7 anni", "la città non è parte del titolo"
+    assert basics["location"] == "Milano, Italia"
+    assert basics["links"] == ["linkedin.com/in/giuliaferrari"]
+    assert {item["field"] for item in provenance} >= {
+        "basics.headline",
+        "basics.location",
+        "basics.email",
+        "basics.phone",
+    }
+
+
+def test_contact_line_without_city_keeps_the_whole_headline() -> None:
+    basics = _basics(
+        [(1, "Mario Rossi"), (1, "Backend Engineer \u00b7 mario@example.com")],
+        [],
+        [],
+    )
+
+    assert basics["headline"] == "Backend Engineer"
+    assert basics["location"] is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("A/B test, UI/UX, Figma", ["A/B test", "UI/UX", "Figma"]),
+        ("Figma | Design system | Prototipi", ["Figma", "Design system", "Prototipi"]),
+    ],
+)
+def test_skills_keep_slash_pairs(value: str, expected: list[str]) -> None:
+    assert _split_keywords(value) == expected
 
 
 def test_languages_skip_narrative_and_merge_duplicates() -> None:

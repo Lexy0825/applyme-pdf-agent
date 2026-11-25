@@ -182,7 +182,8 @@ def _find_phone(text: str) -> str | None:
 
 
 def _split_keywords(value: str) -> list[str]:
-    parts = re.split(r"[,;|/·•]|\s+-\s+", value)
+    # La barra non è un separatore: spezzerebbe "A/B test" e "UI/UX".
+    parts = re.split(r"[,;|·•]|\s+-\s+", value)
     seen: list[str] = []
     for part in parts:
         cleaned = part.strip(" .-·")
@@ -246,6 +247,49 @@ def _timeline(
     return [entry for entry in entries if entry["role"] or entry["company"] or entry["highlights"]]
 
 
+_SEGMENT_SPLIT = re.compile(r"[\u00b7|\u2022]")
+_WHITESPACE = re.compile(r"\s+")
+# Parole che segnalano una località: bastano per non confonderla col titolo.
+_LOCATION_WORDS = (
+    "italia",
+    "italy",
+    "deutschland",
+    "germany",
+    "spagna",
+    "spain",
+    "francia",
+    "france",
+    "svizzera",
+    "switzerland",
+)
+
+
+def _looks_like_location(segment: str) -> bool:
+    lowered = segment.lower()
+    return "," in segment or any(word in lowered for word in _LOCATION_WORDS)
+
+
+def _contact_segments(line: str, basics: dict[str, Any]) -> list[str]:
+    """Segmenti di una riga di contatti, senza email, telefono e link.
+
+    ``Titolo · Milano, Italia`` deve restare due cose distinte: la virgola
+    della città non viene toccata.
+    """
+    text = line
+    for value in (basics.get("email"), basics.get("phone")):
+        if value:
+            text = text.replace(str(value), " ")
+    for link in basics.get("links") or []:
+        text = text.replace(str(link), " ")
+
+    segments: list[str] = []
+    for raw in _SEGMENT_SPLIT.split(text):
+        cleaned = _WHITESPACE.sub(" ", raw).strip(" -\u2013\u2014\u00b7|;")
+        if cleaned:
+            segments.append(cleaned)
+    return segments
+
+
 def _basics(
     header: list[Row], provenance: list[dict[str, Any]], warnings: list[str]
 ) -> dict[str, Any]:
@@ -262,21 +306,43 @@ def _basics(
             # A heading left in the header (for example "Contatti") must not
             # become the name or the headline.
             continue
-        if EMAIL_RE.search(line):
+        # Un CV reale mette spesso titolo, email, telefono e città sulla stessa
+        # riga separate da "·": ogni campo va letto, non solo il primo.
+        email = EMAIL_RE.search(line)
+        had_email = False
+        if email:
+            had_email = True
             if not basics["email"]:
-                basics["email"] = EMAIL_RE.search(line).group(0)  # type: ignore[union-attr]
+                basics["email"] = email.group(0)
                 provenance.append(_prov("basics.email", page, "header", 0.95))
-            continue
-        if _find_phone(line) and not basics["phone"]:
-            basics["phone"] = _find_phone(line)
-            provenance.append(_prov("basics.phone", page, "header", 0.85))
-            continue
-        if LINK_RE.search(line):
-            for link in LINK_RE.findall(line):
+        phone = _find_phone(line)
+        had_phone = False
+        if phone:
+            had_phone = True
+            if not basics["phone"]:
+                basics["phone"] = phone
+                provenance.append(_prov("basics.phone", page, "header", 0.85))
+        links = LINK_RE.findall(line)
+        had_link = False
+        if links:
+            had_link = True
+            for link in links:
                 if link not in basics["links"]:
                     basics["links"].append(link)
             provenance.append(_prov("basics.links", page, "header", 0.9))
+
+        if had_email or had_phone or had_link:
+            segments = _contact_segments(line, basics)
+            headline_parts = [part for part in segments if not _looks_like_location(part)]
+            locations = [part for part in segments if _looks_like_location(part)]
+            if headline_parts and not basics["headline"]:
+                basics["headline"] = " \u00b7 ".join(headline_parts)
+                provenance.append(_prov("basics.headline", page, "header", 0.6))
+            if locations and not basics["location"]:
+                basics["location"] = locations[0]
+                provenance.append(_prov("basics.location", page, "header", 0.5))
             continue
+
         if not basics["name"]:
             basics["name"] = line
             provenance.append(_prov("basics.name", page, "header", 0.75))

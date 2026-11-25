@@ -34,7 +34,7 @@ h2 { font-size: 11pt; text-transform: uppercase; letter-spacing: 1pt; margin: 5m
 p { margin: 0 0 1mm; }
 .entry { margin: 2mm 0 0; }
 .title { font-weight: bold; }
-.dates { float: right; color: #555; font-size: 9pt; }
+.dates { color: #555; font-size: 9pt; }
 ul { margin: 1mm 0 2mm 5mm; padding: 0; }
 li { margin: 0 0 0.8mm; }
 """
@@ -44,8 +44,28 @@ def _esc(value: Any) -> str:
     return html.escape(str(value), quote=True)
 
 
+# Il renderer usa i font base-14 (Latin-1): i trattini tipografici e gli spazi
+# esotici non sono codificabili e nell'output diventano caratteri sbagliati.
+_REPLACEMENTS = {
+    "\u2010": "-",
+    "\u2011": "-",
+    "\u2012": "-",
+    "\u2013": "-",
+    "\u2212": "-",
+    "\u00a0": " ",
+    "\u202f": " ",
+    "\u2009": " ",
+    "\u200b": "",
+}
+
+
+_TRANSLATION = str.maketrans(_REPLACEMENTS)
+
+
 def _text(value: Any) -> str:
-    return "" if value is None else str(value).strip()
+    if value is None:
+        return ""
+    return str(value).translate(_TRANSLATION).strip()
 
 
 def _as_dict(value: Any) -> Mapping[str, Any]:
@@ -101,7 +121,7 @@ def _build_html(content: Mapping[str, Any]) -> str:
         dates = _dates(entry.get("start"), entry.get("end"))
         block = [f'<p class="entry"><span class="title">{_esc(head)}</span>']
         if dates:
-            block.append(f'<span class="dates">{_esc(dates)}</span>')
+            block.append(f'<span class="dates"> · {_esc(dates)}</span>')
         block.append("</p>")
         highlights = [_text(h) for h in _as_list(entry.get("highlights")) if _text(h)]
         if highlights:
@@ -122,7 +142,7 @@ def _build_html(content: Mapping[str, Any]) -> str:
         dates = _dates(entry.get("start"), entry.get("end"))
         block = [f'<p class="entry"><span class="title">{_esc(head)}</span>']
         if dates:
-            block.append(f'<span class="dates">{_esc(dates)}</span>')
+            block.append(f'<span class="dates"> · {_esc(dates)}</span>')
         block.append("</p>")
         details = [_text(d) for d in _as_list(entry.get("details")) if _text(d)]
         if details:
