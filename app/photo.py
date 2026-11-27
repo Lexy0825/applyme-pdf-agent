@@ -20,6 +20,18 @@ DEFAULT_DPI = 180
 DEFAULT_OFFSET = 0.35
 MAX_SIDE = 320
 JPEG_QUALITY = 82
+# A CV photo is small: 28mm on A4 at 180 dpi is ~198px, and the face inside it
+# is ~65px. A page-relative threshold of 5% (~74px) rejected exactly those
+# photos, so the floor is lower and only guards against noise.
+FACE_MIN_RATIO = 0.025
+FACE_MIN_PIXELS = 28
+
+
+def minimum_face_side(size: tuple[int, int]) -> int:
+    """Smallest face side, in pixels, worth cropping on a page of ``size``."""
+    if size[0] <= 0 or size[1] <= 0:
+        return FACE_MIN_PIXELS
+    return max(FACE_MIN_PIXELS, int(min(size) * FACE_MIN_RATIO))
 
 
 def _detector() -> Any | None:
@@ -87,7 +99,7 @@ def extract_profile_photo(
             frame = cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
             detector.setInputSize((image.width, image.height))
             _, detected = detector.detect(frame)
-            minimum = max(48, int(min(image.size) * 0.05))
+            minimum = minimum_face_side(image.size)
             faces = [
                 tuple(int(value) for value in row[:4])
                 for row in (detected if detected is not None else [])
