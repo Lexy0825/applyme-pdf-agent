@@ -1,9 +1,34 @@
-# /PDF_Agent — servizio PDF isolato
+# applyme-pdf-agent — servizio PDF isolato
 
-Servizio HTTP che si occupa di tutto ciò che riguarda i PDF in ApplyMe. Non ha
+Servizio HTTP per i PDF: estrae un CV strutturato da un PDF (con OCR opzionale),
+trova la foto profilo e rende un CV o una lettera in un PDF nuovo. Non ha
 sessione utente, non ha chiavi di database e non chiama nessun LLM: riceve bytes,
 restituisce dati strutturati o un PDF nuovo. Nessun contenuto di CV viene
 scritto nei log. Nessuna API a pagamento, nessun MCP locale.
+
+Questo repository nasce come estrazione con storia completa del sottomodulo
+`PDF_Agent/` di [ApplyMe](https://github.com/Lexy0825/ApplyMe). È autonomo: si
+può usare in qualsiasi progetto, come servizio HTTP o come libreria, senza
+tirare dentro il resto di ApplyMe. Licenza MIT (vedi `LICENSE`).
+
+## Usarlo in un altro progetto
+
+Come servizio (consigliato, è il contratto che ApplyMe usa):
+
+```bash
+python -m pip install -e ".[dev]"
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8765
+```
+
+Come dipendenza Git, senza pubblicare su PyPI:
+
+```bash
+pip install "git+https://github.com/Lexy0825/applyme-pdf-agent.git@v0.1.0"
+```
+
+Nel secondo caso si importano direttamente `app.extract`, `app.render`,
+`app.photo`, `app.sanitize`; nessuna di queste funzioni richiede una sessione
+utente o un database.
 
 ## Requisiti
 
@@ -14,8 +39,8 @@ scritto nei log. Nessuna API a pagamento, nessun MCP locale.
 
 ## Ambiente riproducibile (comandi esatti)
 
-Tutti i comandi si eseguono **dentro `PDF_Agent/`**. Il venv può stare anche
-fuori dal repo: qui è indicato `.venv` solo per semplicità.
+Tutti i comandi si eseguono **nella radice di questo repository**. Il venv può
+stare anche fuori dal repo: qui è indicato `.venv` solo per semplicità.
 
 ```bash
 # 1. interprete 3.12 e venv
