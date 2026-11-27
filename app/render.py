@@ -4,10 +4,22 @@ The layout lives in HTML + CSS, so the PDF is a *new* document: the uploaded
 original is never rewritten. WeasyPrint is preferred when the GTK runtime is
 available; xhtml2pdf (pure pip) is the portable fallback. Every produced PDF is
 reopened with pypdfium2 before being returned.
+
+Two templates exist and they genuinely change the output:
+
+``classic``
+    Monochrome, Helvetica, rules in grey. Maximum compatibility.
+``modern``
+    Accent colour on the name rule and section headings, and the profile photo
+    from ``basics.photo`` in the top-right corner. Print-friendly: no dark
+    bands, only thin accent rules, so it stays cheap on ink.
+
+``compact`` is kept as an alias of ``classic`` so older callers do not break.
 """
 
 from __future__ import annotations
 
+import base64
 import html
 from collections.abc import Mapping
 from io import BytesIO
@@ -21,9 +33,15 @@ from app.logging import get_logger
 
 logger = get_logger("render")
 
-TEMPLATES = frozenset({"classic", "compact"})
+TEMPLATES = frozenset({"classic", "modern", "compact"})
+_ALIASES = {"compact": "classic"}
+_MAX_PHOTO_BYTES = 4 * 1024 * 1024
 
-_CSS = """
+_INK = "#131F2E"
+_ACCENT = "#1F6B4F"
+_RULE = "#C9D2CE"
+
+_BASE_CSS = """
 @page { size: A4; margin: 18mm 16mm; }
 body { font-family: Helvetica, Arial, sans-serif; font-size: 10.5pt; color: #1a1a1a;
        line-height: 1.38; }
@@ -37,6 +55,19 @@ p { margin: 0 0 1mm; }
 .dates { color: #555; font-size: 9pt; }
 ul { margin: 1mm 0 2mm 5mm; padding: 0; }
 li { margin: 0 0 0.8mm; }
+table.head { width: 100%; border-collapse: collapse; margin: 0 0 2mm; }
+table.head td { vertical-align: top; padding: 0; border: none; }
+td.head-photo { width: 30mm; text-align: right; }
+img.photo { width: 28mm; border: 0.6pt solid #999; }
+"""
+
+_MODERN_CSS = """
+body { color: #131F2E; }
+h1 { color: #131F2E; border-left: 2.6pt solid #1F6B4F; padding-left: 3mm; }
+h2 { color: #1F6B4F; border-bottom: 0.6pt solid #C9D2CE; }
+.contact { color: #3A4A5C; }
+.dates { color: #3A4A5C; }
+img.photo { border: 0.8pt solid #1F6B4F; }
 """
 
 
@@ -58,7 +89,6 @@ _REPLACEMENTS = {
     "\u200b": "",
 }
 
-
 _TRANSLATION = str.maketrans(_REPLACEMENTS)
 
 
@@ -79,7 +109,7 @@ def _as_list(value: Any) -> list[Any]:
 def _dates(start: Any, end: Any) -> str:
     first, last = _text(start), _text(end)
     if first and last:
-        return f"{first} – {last}"
+        return f"{first} - {last}"
     return first or last
 
 
@@ -88,23 +118,81 @@ def _section(title: str, body: list[str]) -> str:
     return f"<h2>{_esc(title)}</h2>{inner}" if inner else ""
 
 
-def _build_html(content: Mapping[str, Any]) -> str:
+def _css(template: str) -> str:
+    """CSS for ``template``; ``modern`` adds the accent rules."""
+    base = _BASE_CSS
+    if _ALIASES.get(template, template) == "modern":
+        return base + _MODERN_CSS
+    return base
+
+
+def _photo_source(content: Mapping[str, Any]) -> str | None:
+    """Return a validated ``data:`` URL for ``basics.photo``, or ``None``.
+
+    The image is embedded as a data URL: xhtml2pdf only reads images below its
+    working directory, so a temp file outside it is silently dropped. Base64
+    data URLs work in both backends and leave no file on disk.
+    """
+    photo = _as_dict(content.get("basics")).get("photo")
+    if not isinstance(photo, str):
+        return None
+    header, _, payload = photo.partition(",")
+    if not header.startswith("data:image/") or ";base64" not in header or not payload:
+        return None
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except Exception:  # noqa: BLE001 - a malformed photo must not break the CV
+        return None
+    if not raw or len(raw) > _MAX_PHOTO_BYTES:
+        return None
+    return photo.strip()
+
+
+def _photo_tag(photo_src: str | None) -> str:
+    if not photo_src:
+        return ""
+    return f'<img class="photo" src="{_esc(photo_src)}" alt="" />'
+
+
+def _build_html(
+    content: Mapping[str, Any],
+    template: str = "classic",
+    photo_src: str | None = None,
+) -> str:
     basics = _as_dict(content.get("basics"))
     if _text(content.get("kind")) == "cover_letter":
-        return _build_letter_html(content, basics)
+        return _build_letter_html(content, basics, photo_src)
+
     contact = [
-        _text(basics.get("headline")),
-        _text(basics.get("email")),
-        _text(basics.get("phone")),
-        _text(basics.get("location")),
+        item
+        for item in (
+            _text(basics.get("headline")),
+            _text(basics.get("email")),
+            _text(basics.get("phone")),
+            _text(basics.get("location")),
+        )
+        if item
     ]
-    parts: list[str] = [f"<h1>{_esc(_text(basics.get('name')) or 'Curriculum Vitae')}</h1>"]
-    contact = [item for item in contact if item]
-    if contact:
-        parts.append('<p class="contact">' + " · ".join(_esc(item) for item in contact) + "</p>")
     links = [_text(item) for item in _as_list(basics.get("links")) if _text(item)]
+
+    who: list[str] = [f"<h1>{_esc(_text(basics.get('name')) or 'Curriculum Vitae')}</h1>"]
+    if contact:
+        joined = " &middot; ".join(_esc(item) for item in contact)
+        who.append(f'<p class="contact">{joined}</p>')
     if links:
-        parts.append('<p class="links">' + " · ".join(_esc(item) for item in links) + "</p>")
+        who.append('<p class="links">' + " &middot; ".join(_esc(item) for item in links) + "</p>")
+
+    photo = _photo_tag(photo_src)
+    if photo:
+        header = (
+            '<table class="head"><tr>'
+            f'<td class="head-text">{"".join(who)}</td>'
+            f'<td class="head-photo">{photo}</td>'
+            "</tr></table>"
+        )
+    else:
+        header = "".join(who)
+    parts: list[str] = [header]
 
     summary = _text(content.get("summary"))
     if summary:
@@ -113,7 +201,7 @@ def _build_html(content: Mapping[str, Any]) -> str:
     work_html: list[str] = []
     for item in _as_list(content.get("work")):
         entry = _as_dict(item)
-        head = " — ".join(
+        head = " - ".join(
             value for value in (_text(entry.get("role")), _text(entry.get("company"))) if value
         )
         if not head:
@@ -121,7 +209,7 @@ def _build_html(content: Mapping[str, Any]) -> str:
         dates = _dates(entry.get("start"), entry.get("end"))
         block = [f'<p class="entry"><span class="title">{_esc(head)}</span>']
         if dates:
-            block.append(f'<span class="dates"> · {_esc(dates)}</span>')
+            block.append(f'<span class="dates"> &middot; {_esc(dates)}</span>')
         block.append("</p>")
         highlights = [_text(h) for h in _as_list(entry.get("highlights")) if _text(h)]
         if highlights:
@@ -132,7 +220,7 @@ def _build_html(content: Mapping[str, Any]) -> str:
     education_html: list[str] = []
     for item in _as_list(content.get("education")):
         entry = _as_dict(item)
-        head = " — ".join(
+        head = " - ".join(
             value
             for value in (_text(entry.get("degree")), _text(entry.get("institution")))
             if value
@@ -142,7 +230,7 @@ def _build_html(content: Mapping[str, Any]) -> str:
         dates = _dates(entry.get("start"), entry.get("end"))
         block = [f'<p class="entry"><span class="title">{_esc(head)}</span>']
         if dates:
-            block.append(f'<span class="dates"> · {_esc(dates)}</span>')
+            block.append(f'<span class="dates"> &middot; {_esc(dates)}</span>')
         block.append("</p>")
         details = [_text(d) for d in _as_list(entry.get("details")) if _text(d)]
         if details:
@@ -167,7 +255,7 @@ def _build_html(content: Mapping[str, Any]) -> str:
     languages_html = [
         f"<li>{_esc(_text(_as_dict(item).get('language'))) or 'Lingua'}"
         + (
-            f" — {_esc(_text(_as_dict(item).get('level')))}"
+            f" - {_esc(_text(_as_dict(item).get('level')))}"
             if _text(_as_dict(item).get("level"))
             else ""
         )
@@ -201,7 +289,7 @@ def _build_html(content: Mapping[str, Any]) -> str:
         if not lines:
             continue
         bullets = "".join(f"<li>{_esc(line)}</li>" for line in lines)
-        parts.append(_section(f"Adattamento · {heading}", [f"<ul>{bullets}</ul>"]))
+        parts.append(_section(f"Adattamento &middot; {heading}", [f"<ul>{bullets}</ul>"]))
 
     body = "".join(part for part in parts if part)
     if not content.get("work") and not content.get("education") and _text(content.get("text")):
@@ -211,30 +299,39 @@ def _build_html(content: Mapping[str, Any]) -> str:
 
     return (
         '<!doctype html><html lang="it"><head><meta charset="utf-8">'
-        f"<style>{_CSS}</style></head><body>{body}</body></html>"
+        f"<style>{_css(template)}</style></head><body>{body}</body></html>"
     )
 
 
-def _build_letter_html(content: Mapping[str, Any], basics: Mapping[str, Any]) -> str:
+def _build_letter_html(
+    content: Mapping[str, Any],
+    basics: Mapping[str, Any],
+    photo_src: str | None = None,
+) -> str:
     """A letter is a separate document, never a CV with the title changed."""
     name = _text(basics.get("name")) or "Lettera di presentazione"
     contact = [
-        _text(basics.get("email")),
-        _text(basics.get("phone")),
-        _text(basics.get("location")),
+        item
+        for item in (
+            _text(basics.get("email")),
+            _text(basics.get("phone")),
+            _text(basics.get("location")),
+        )
+        if item
     ]
-    contact = [item for item in contact if item]
     parts = [f"<h1>{_esc(name)}</h1>"]
     if contact:
-        parts.append('<p class="contact">' + " · ".join(_esc(item) for item in contact) + "</p>")
+        joined = " &middot; ".join(_esc(item) for item in contact)
+        parts.append(f'<p class="contact">{joined}</p>')
     text = _text(content.get("text"))
     paragraphs = [line.strip() for line in text.split("\n") if line.strip()]
     if paragraphs:
         parts.append("".join(f"<p>{_esc(line)}</p>" for line in paragraphs))
+    # The letter stays text-first: a photo would compete with the signature.
     body = "".join(parts)
     return (
         '<!doctype html><html lang="it"><head><meta charset="utf-8">'
-        f"<style>{_CSS}</style></head><body>{body}</body></html>"
+        f"<style>{_css('classic')}</style></head><body>{body}</body></html>"
     )
 
 
@@ -282,7 +379,11 @@ def _html_to_pdf(markup: str) -> tuple[bytes, str]:
         ) from exc
 
     buffer = BytesIO()
-    result = pisa.CreatePDF(BytesIO(markup.encode("utf-8")), dest=buffer, encoding="utf-8")
+    result = pisa.CreatePDF(
+        BytesIO(markup.encode("utf-8")),
+        dest=buffer,
+        encoding="utf-8",
+    )
     if result.err or not buffer.getvalue():
         raise errors.render_failed("The PDF renderer rejected the document.")
     return buffer.getvalue(), "xhtml2pdf"
@@ -302,18 +403,26 @@ def _quality_check(pdf_bytes: bytes) -> int:
     return pages
 
 
-def render_pdf(content: Mapping[str, Any], template: str = "classic") -> bytes:
+def render_pdf(content: Mapping[str, Any], template: str = "modern") -> bytes:
     """Render ``content`` (normalised CV) and return a verified PDF."""
     if template not in TEMPLATES:
         raise errors.bad_request(f"Unknown template: {template}")
     if not content:
         raise errors.bad_request("Nothing to render: the CV version is empty.")
 
-    pdf_bytes, engine = _html_to_pdf(_build_html(content))
+    photo_src = _photo_source(content) if _text(content.get("kind")) != "cover_letter" else None
+    markup = _build_html(content, template, photo_src)
+    pdf_bytes, engine = _html_to_pdf(markup)
+
     pages = _quality_check(pdf_bytes)
     logger.info(
         "render_ok",
-        extra={"bytes_out": len(pdf_bytes), "template": template, "engine": engine},
+        extra={
+            "bytes_out": len(pdf_bytes),
+            "template": template,
+            "engine": engine,
+            "photo": bool(photo_src),
+        },
     )
     if pages > 4:
         logger.warning("render_long", extra={"pages_out": pages})
